@@ -1,0 +1,33 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Add a BLE light",
+        "description": "Pick the light to control.",
+        "data": {
+          "address": "Bluetooth device"
+        }
+      },
+      "bluetooth_confirm": {
+        "title": "Set up {name}",
+        "description": "Add the light {name}?"
+      }
+    },
+    "abort": {
+      "already_configured": "This light is already configured.",
+      "no_devices_found": "No lights have been seen yet. They advertise twice a second; check yours has power and is in range of a Bluetooth adapter or proxy.",
+      "not_supported": "This device is not one of these lights."
+    }
+  },
+  "entity": {
+    "number": {
+      "pwm_hz": { "name": "PWM frequency" },
+      "min_on_us": { "name": "Minimum on-time" }
+    },
+    "sensor": {
+      "battery": { "name": "Battery" },
+      "battery_mv": { "name": "Battery voltage" }
+    }
+  }
+}

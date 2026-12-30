@@ -1,0 +1,124 @@
+/*
+ * Pro Micro nRF52840 (nice!nano v2 pinout) as a dimmable light.
+ *
+ *   VCC pin   LEDs (with series resistors) to GND
+ *   P0.13     on-board, enable of the 3.3 V LDO behind the VCC pin; high = on
+ *
+ * The nRF itself runs from VDDH through its own REG0, so it keeps running while
+ * the VCC pin is off.
+ */
+
+#include <zephyr/dt-bindings/adc/nrf-saadc.h>
+#include <zephyr/dt-bindings/pwm/pwm.h>
+#include <zephyr/dt-bindings/regulator/nrf5x.h>
+
+/*
+ * Flash, as the Adafruit UF2 bootloader (0.6.0, no SoftDevice) lays it out:
+ * MBR at 0, application from 0x1000, bootloader from 0xF4000. The board's
+ * default table is MCUboot's and puts storage inside the bootloader, so it is
+ * replaced. UF2 blocks above 0xAD000 are refused by that bootloader, which
+ * bounds the application.
+ */
+/ {
+	chosen {
+		zephyr,code-partition = &code_partition;
+	};
+};
+
+/delete-node/ &boot_partition;
+/delete-node/ &slot0_partition;
+/delete-node/ &slot1_partition;
+/delete-node/ &storage_partition;
+
+&flash0 {
+	partitions {
+		code_partition: partition@1000 {
+			label = "application";
+			reg = <0x00001000 0x000ac000>;
+		};
+
+		/* NVS with the light's state; ends where the bootloader starts. */
+		storage_partition: partition@ec000 {
+			label = "storage";
+			reg = <0x000ec000 0x00008000>;
+		};
+	};
+};
+
+/ {
+	zephyr,user {
+		/* The period here is unused: main.c sets it from the calibration. */
+		pwms = <&pwm0 0 PWM_MSEC(4) PWM_POLARITY_NORMAL>;
+		io-channels = <&adc 0>;
+	};
+};
+
+/* The board's pwm0 drives its LED on P0.15; ours drives the VCC switch. */
+&pwm0_default {
+	group1 {
+		psels = <NRF_PSEL(PWM_OUT0, 0, 13)>;
+	};
+};
+
+&pwm0_sleep {
+	group1 {
+		psels = <NRF_PSEL(PWM_OUT0, 0, 13)>;
+	};
+};
+
+/*
+ * Battery: on nice!nano v2 clones B+ goes straight to VDDH (REG0 makes the
+ * 3.3 V), so VDDH/5 against the 0.6 V reference at gain 1/6 (3.6 V full scale)
+ * reads it with no external divider.
+ */
+&adc {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "okay";
+
+	channel@0 {
+		reg = <0>;
+		zephyr,gain = "ADC_GAIN_1_6";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,input-positive = <NRF_SAADC_VDDHDIV5>;
+		zephyr,resolution = <12>;
+		zephyr,oversampling = <4>;
+	};
+};
+
+/*
+ * Both DC/DC stages on: REG1 (VDD -> core/radio) roughly halves the radio's
+ * battery current, REG0 (VDDH -> VDD) saves another 10-20 % with the battery on
+ * VDDH. Each needs its inductor on the board (DCC for REG1, DCCH for REG0);
+ * without it the app does not run. Recover with a double-tap on RST (the
+ * bootloader runs before this takes effect) and drop the stage that lacks it.
+ * Zephyr's soc.c reads these at boot: reg1's mode, reg0's status.
+ */
+&reg1 {
+	regulator-initial-mode = <NRF5X_REG_MODE_DCDC>;
+};
+
+&reg0 {
+	status = "okay";
+};
+
+&uart0 {
+	status = "disabled";
+};
+
+&i2c0 {
+	status = "disabled";
+};
+
+&i2c1 {
+	status = "disabled";
+};
+
+&spi2 {
+	status = "disabled";
+};
+
+&ieee802154 {
+	status = "disabled";
+};

@@ -1,0 +1,4 @@
+firmware/build/
+firmware/build-debug/
+__pycache__/
+firmware/light-debug.uf2
