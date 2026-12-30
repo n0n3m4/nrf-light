@@ -4,11 +4,14 @@
   light.py scan              print every advert, timestamped
   light.py on | off
   light.py level 1-255       turn on at this level
+  light.py effect N          turn on with this effect, 0 = none
   light.py cal HZ MIN_ON_US  PWM calibration, saved by the light
   light.py bootloader        reboot into the UF2 bootloader (plug USB in
                              first), then flash.sh as after a double-tap
 
 --address picks one of several lights; otherwise the first one seen is used.
+
+effects:
 """
 import argparse
 import asyncio
@@ -28,6 +31,8 @@ def payload(cmd: str, args: list[int]) -> bytes:
             return protocol.encode_light(False)
         case "level", [level] if 1 <= level <= 255:
             return protocol.encode_light(True, level)
+        case "effect", [effect] if 0 <= effect < len(protocol.EFFECTS):
+            return protocol.encode_light(True, effect=effect)
         case "cal", [hz, min_on]:
             return protocol.encode_cal(hz, min_on)
         case "bootloader", []:
@@ -65,8 +70,11 @@ async def write(data: bytes, address: str | None, timeout: float) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["scan", "on", "off", "level", "cal", "bootloader"])
+    ap = argparse.ArgumentParser(
+        description=__doc__ + "\n".join(f"  {n}  {name}" for n, name in enumerate(protocol.EFFECTS)),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ap.add_argument("cmd", choices=["scan", "on", "off", "level", "effect", "cal", "bootloader"])
     ap.add_argument("args", nargs="*", type=int)
     ap.add_argument("--address", type=str.upper)
     ap.add_argument("--timeout", type=float, default=15)

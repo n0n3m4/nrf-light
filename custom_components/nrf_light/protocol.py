@@ -18,6 +18,18 @@ STATE = struct.Struct("<BBHHH")
 # Set in the flags byte, it means a layout this code does not know.
 FUTURE = 0x80
 
+# An effect's place here is its number on the wire. "off" is Home Assistant's
+# EFFECT_OFF.
+EFFECTS = (
+    "off",
+    "Candle, flame model",
+    "Fireplace, flame model",
+    "Real candle",
+    "fireRGB",
+    "WLED Candle",
+    "Flicker LED chip",
+)
+
 OP_LIGHT = 0x01
 OP_BOOTLOADER = 0x20
 OP_CAL = 0x30
@@ -46,12 +58,19 @@ def decode(mfg: bytes) -> dict | None:
     flags, level, hz, min_on, mv = STATE.unpack(mfg)
     if flags & FUTURE:
         return None
-    return dict(on=bool(flags & 1), level=level, pwm_hz=hz, min_on_us=min_on, battery_mv=mv)
+    return dict(
+        on=bool(flags & 1),
+        level=level,
+        effect=flags >> 1 & 0x0F,
+        pwm_hz=hz,
+        min_on_us=min_on,
+        battery_mv=mv,
+    )
 
 
-def encode_light(on: bool, level: int = 0) -> bytes:
-    """Level 1-255; 0 keeps the one the light has."""
-    return bytes([OP_LIGHT, on, level])
+def encode_light(on: bool, level: int = 0, effect: int | None = None) -> bytes:
+    """Level 1-255; 0 keeps the one the light has, and so does no effect."""
+    return bytes([OP_LIGHT, on, level] + ([] if effect is None else [effect]))
 
 
 def encode_cal(hz: int, min_on_us: int) -> bytes:
@@ -68,13 +87,17 @@ def encode_cal(hz: int, min_on_us: int) -> bytes:
 def _selftest() -> None:
     assert COMPANY == 21580  # manifest.json's manufacturer_id
     mfg = bytes.fromhex("01 80 fa00 3200 ac0f")
-    assert decode(mfg) == dict(on=True, level=128, pwm_hz=250, min_on_us=50, battery_mv=4012)
+    assert decode(mfg) == dict(
+        on=True, level=128, effect=0, pwm_hz=250, min_on_us=50, battery_mv=4012)
+    assert decode(b"\x0c" + mfg[1:]) == {**decode(mfg), "on": False, "effect": 6}
     assert decode(b"\x00" + mfg[1:])["on"] is False
     assert decode(mfg[:-1]) is None and decode(mfg + b"\0") is None and decode(b"") is None
     assert decode(b"\x81" + mfg[1:]) is None
     assert encode_light(True) == b"\x01\x01\x00"
     assert encode_light(True, 40) == b"\x01\x01\x28"
     assert encode_light(False) == b"\x01\x00\x00"
+    assert encode_light(True, effect=EFFECTS.index("Real candle")) == b"\x01\x01\x00\x03"
+    assert encode_light(True, 40, 0) == b"\x01\x01\x28\x00"
     assert encode_cal(250, 50) == b"\x30\xfa\x00\x32\x00"
     assert encode_cal(2000, 499) and encode_cal(100, 9999) and encode_cal(100, 0)
     for bad in ((99, 0), (2001, 0), (2000, 500), (100, 10000), (250, -1)):

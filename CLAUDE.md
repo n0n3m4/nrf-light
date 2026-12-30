@@ -15,7 +15,8 @@ in `README.md`; none of that is repeated here.
 - **The protocol lives in three places**: `firmware/src/main.c`, the tables in
   `README.md` and `custom_components/nrf_light/protocol.py` (with its self-check;
   `firmware/tools/light.py` imports it). Change them together and bump `version`
-  in `manifest.json`. An incompatible advert sets bit 7 of the flags byte.
+  in `manifest.json`. The effects' numbers and names are part of it: `effects.c`,
+  README and `EFFECTS`. An incompatible advert sets bit 7 of the flags byte.
 - **The light owns its state** and saves it to NVS. Home Assistant only follows
   adverts and writes commands, unlike the intercom, whose mode HA owns.
 - **PWM on the LDO's enable is deliberate**, and its two calibration values are

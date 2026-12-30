@@ -23,6 +23,8 @@
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/reboot.h>
 
+#include "effects.h"
+
 // --- knobs -----------------------------------------------------------------------
 
 // First-boot calibration; CTRL OP_CAL replaces it at runtime and it is saved.
@@ -57,8 +59,10 @@
 
 // --- protocol: README.md, custom_components/nrf_light/protocol.py ------------------
 
-// [OP_LIGHT, on, level], level 0 keeps the current one.
+// [OP_LIGHT, on, level] or [OP_LIGHT, on, level, effect]. Level 0 keeps the
+// current one, and so does leaving out the effect; effect 0 is none.
 #define OP_LIGHT 0x01
+#define EFFECT_KEEP 0xff
 // [OP_BOOTLOADER] reboots into the Adafruit UF2 bootloader, the same as a
 // double-tap on RST, to reflash without opening the case. The bootloader picks
 // the mode from GPREGRET after a soft reset; 0x57 is its DFU_MAGIC_UF2_RESET.
@@ -69,15 +73,18 @@
 
 // --- state -------------------------------------------------------------------------
 
-// Saved to flash as is.
+// Saved to flash as is; add new fields at the end, see light_load().
 struct light
 {
   uint8_t on;
   uint8_t level;  // 1-255, kept while off
   uint16_t hz;
   uint16_t min_on_us;
+  uint8_t effect;  // 0-EFFECT_COUNT, kept while off
+  uint8_t reserved;
 };
-BUILD_ASSERT(sizeof(struct light) == 6);
+BUILD_ASSERT(sizeof(struct light) == 8);
+BUILD_ASSERT(EFFECT_COUNT < 16);  // four bits in the advert
 
 // Main-thread only; CTRL writes reach it through s_cmds.
 static struct light s_light = {.on = 1, .level = 255, .hz = DEFAULT_HZ, .min_on_us = DEFAULT_MIN_ON_US};
@@ -86,8 +93,8 @@ static uint16_t s_batt_mv;
 struct cmd
 {
   uint8_t op;
-  uint8_t on, level;       // OP_LIGHT
-  uint16_t hz, min_on_us;  // OP_CAL
+  uint8_t on, level, effect;  // OP_LIGHT
+  uint16_t hz, min_on_us;     // OP_CAL
 };
 K_MSGQ_DEFINE(s_cmds, sizeof(struct cmd), 4, 4);
 static K_SEM_DEFINE(s_event, 0, 1);
@@ -103,16 +110,39 @@ static bool cal_ok(uint32_t hz, uint32_t min_on_us)
 static const struct pwm_dt_spec s_vcc = PWM_DT_SPEC_GET(DT_PATH(zephyr_user));
 
 // Squared, because the eye is far more sensitive at the low end. Level 255 is
-// the whole period and off is 0; the driver stops the PWM for both.
+// the whole period and off is 0; the driver stops the PWM for both. An effect
+// takes its next frame here and scales the light linearly.
 static void light_apply(void)
 {
   const uint32_t period = NSEC_PER_SEC / s_light.hz;
   const uint32_t min_on = s_light.min_on_us * NSEC_PER_USEC;
   const uint32_t sq = s_light.level * s_light.level;
+  const uint64_t full = (uint64_t)(period - min_on) * sq / (255 * 255);
   const uint32_t pulse =
-      s_light.on ? min_on + (uint32_t)((uint64_t)(period - min_on) * sq / (255 * 255)) : 0;
+      s_light.on ? min_on + (uint32_t)(full * effect_next(s_light.effect) / UINT16_MAX) : 0;
   const int err = pwm_set(s_vcc.dev, s_vcc.channel, period, pulse, s_vcc.flags);
-  printk("light on=%u level=%u: %u/%u ns, err %d\n", s_light.on, s_light.level, pulse, period, err);
+  if (s_light.effect == 0 || err != 0)  // not 50 lines a second
+  {
+    printk("light on=%u level=%u: %u/%u ns, err %d\n", s_light.on, s_light.level, pulse, period, err);
+  }
+}
+
+// Waits for s_event, drawing the effect meanwhile.
+static void light_wait(int32_t ms)
+{
+  static int64_t next;
+  const int64_t end = k_uptime_get() + ms;
+  while (s_light.on && s_light.effect != 0)
+  {
+    if (k_sem_take(&s_event, K_TIMEOUT_ABS_MS(next)) == 0 || k_uptime_get() >= end)
+    {
+      return;
+    }
+    light_apply();
+    // Late frames are dropped, not caught up on.
+    next = MAX(next + EFFECT_FRAME_MS, k_uptime_get());
+  }
+  k_sem_take(&s_event, K_MSEC(ms));
 }
 
 // --- flash ---------------------------------------------------------------------------
@@ -135,9 +165,11 @@ static void light_load(void)
     flash_erase(s_nvs.flash_device, s_nvs.offset, FIXED_PARTITION_SIZE(storage_partition));
     err = nvs_mount(&s_nvs);
   }
-  struct light l;
-  if (err == 0 && nvs_read(&s_nvs, NVS_ID_LIGHT, &l, sizeof(l)) == sizeof(l) && l.on <= 1 &&
-      l.level != 0 && cal_ok(l.hz, l.min_on_us))
+  // A record from before the effects ends with min_on_us.
+  struct light l = {0};
+  if (err == 0 &&
+      nvs_read(&s_nvs, NVS_ID_LIGHT, &l, sizeof(l)) >= (ssize_t)offsetof(struct light, effect) &&
+      l.on <= 1 && l.level != 0 && cal_ok(l.hz, l.min_on_us) && l.effect <= EFFECT_COUNT)
   {
     s_light = l;
   }
@@ -190,11 +222,12 @@ static ssize_t write_ctrl(struct bt_conn *conn, const struct bt_gatt_attr *attr,
   switch (c.op)
   {
     case OP_LIGHT:
-      if (len == 3)
+      if (len == 3 || len == 4)
       {
         c.on = p[1];
         c.level = p[2];
-        ok = c.on <= 1;
+        c.effect = len == 4 ? p[3] : EFFECT_KEEP;
+        ok = c.on <= 1 && (len == 3 || c.effect <= EFFECT_COUNT);
       }
       break;
     case OP_BOOTLOADER:
@@ -275,7 +308,8 @@ static bool s_advertising;  // main-thread only
 static void publish(void)
 {
   uint8_t *p = &s_mfg[2];
-  p[0] = s_light.on;  // bit 7 stays clear: set, it would mean a different layout
+  // Bit 7 stays clear: set, it would mean a different layout.
+  p[0] = s_light.on | s_light.effect << 1;
   p[1] = s_light.level;
   sys_put_le16(s_light.hz, p + 2);
   sys_put_le16(s_light.min_on_us, p + 4);
@@ -357,6 +391,10 @@ static void run_cmd(const struct cmd *c)
       {
         s_light.level = c->level;
       }
+      if (c->effect != EFFECT_KEEP)
+      {
+        s_light.effect = c->effect;
+      }
       break;
     case OP_CAL:
       s_light.hz = c->hz;
@@ -420,7 +458,7 @@ int main(void)
     }
 
     // An idle session and a failed advert start are looked at every second.
-    k_sem_take(&s_event, K_MSEC(!s_connected && s_advertising ? LOOP_MAX_MS : 1000));
+    light_wait(!s_connected && s_advertising ? LOOP_MAX_MS : 1000);
   }
   return 0;
 }
