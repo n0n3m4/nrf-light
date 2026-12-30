@@ -33,7 +33,7 @@ class NrfLight(LightCoordinatorEntity, LightEntity):
 
     @property
     def brightness(self) -> int | None:
-        return self.value
+        return self.field
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         # Without a brightness the light comes back at the level it kept.

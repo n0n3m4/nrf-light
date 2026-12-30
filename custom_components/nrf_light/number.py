@@ -42,7 +42,7 @@ class CalibrationNumber(LightCoordinatorEntity, NumberEntity):
 
     @property
     def native_value(self) -> int | None:
-        return self.value
+        return self.field
 
     async def async_set_native_value(self, value: float) -> None:
         state = self.coordinator.state

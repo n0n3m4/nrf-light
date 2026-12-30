@@ -44,4 +44,4 @@ class BatteryVoltage(LightCoordinatorEntity, SensorEntity):
 
     @property
     def native_value(self) -> int | None:
-        return self.value
+        return self.field
